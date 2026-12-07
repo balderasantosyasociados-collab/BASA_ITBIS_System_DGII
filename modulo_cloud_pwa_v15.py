@@ -154,7 +154,7 @@ def render_modulo_nube_y_portal_usa(base_dir: str, db_path: str, emp: dict):
     with t_movil:
         st.markdown("""
         ### 📱 Cómo instalar en Android, iPhone, iPad, Laptop o PC (Sin descargar APK ni ZIP)
-        1. Publica tu repositorio en **Streamlit Community Cloud** (`share.streamlit.io`) seleccionando `balderasantosyasociados/BASA_ITBIS_System_DGII` y el archivo principal `streamlit_app.py`.
+        1. Publica tu repositorio en **Streamlit Community Cloud** (`share.streamlit.io`) seleccionando `balderasantosyasociados-collab/BASA_ITBIS_System_DGII` y el archivo principal `streamlit_app.py`.
         2. Copia la URL pública que te asignará Streamlit (ej. `https://streamlit.app`) y enlázala como módulo en **`audit-intelligence-usa.com`**.
         3. **En Android (Chrome) o iPhone (Safari):** Abre el enlace, toca el menú (**⋮** o **Compartir ⬆️**) y selecciona **"Agregar a la pantalla de inicio / Instalar aplicación"**. Funcionará como app nativa en cualquier dispositivo.
         """)
