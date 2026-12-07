@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.basa_snapshots_seguros/
+.basa_cola_actualizaciones/
+.basa_laboratorio_bg/
+.basa_backups_automaticos/
+certificados_digitales/
+documentos_origen_auditados/
+*.db

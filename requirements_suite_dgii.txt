@@ -1,0 +1,252 @@
+import os
+import sys
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+import re
+import io
+import sqlite3
+import difflib
+from datetime import datetime
+import numpy as np
+import pandas as pd
+import streamlit as st
+import plotly.express as px
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Border, Side
+from docx import Document
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.naive_bayes import MultinomialNB
+
+try:
+    import fitz
+    HAS_PYMUPDF = True
+except ImportError:
+    HAS_PYMUPDF = False
+
+try:
+    from PIL import Image
+    import pytesseract
+    HAS_OCR = True
+except ImportError:
+    HAS_OCR = False
+
+st.set_page_config(
+    page_title="BASA Suite Fiscal DGII & NIIF v4.0",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+DB_PATH = os.path.join(BASE_DIR, "basa_suite_fiscal_multiempresa.db")
+
+# ==============================================================================
+# 1. GESTOR DE BASE DE DATOS MULTIEMPRESA (SQLITE3)
+# ==============================================================================
+def get_conn():
+    return sqlite3.connect(DB_PATH, check_same_thread=False)
+
+def init_db():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS empresas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rnc TEXT UNIQUE NOT NULL,
+            razon_social TEXT NOT NULL,
+            usuario TEXT NOT NULL,
+            clave TEXT NOT NULL,
+            fecha_registro TEXT
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS operaciones (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            empresa_rnc TEXT NOT NULL,
+            formato TEXT NOT NULL,
+            periodo TEXT NOT NULL,
+            rnc_contraparte TEXT,
+            nombre_contraparte TEXT,
+            tipo_id TEXT DEFAULT '1',
+            tipo_bienes_servicios TEXT DEFAULT '02',
+            ncf TEXT NOT NULL,
+            ncf_modificado TEXT DEFAULT '',
+            fecha_comprobante TEXT,
+            fecha_pago TEXT,
+            monto_servicios REAL DEFAULT 0.0,
+            monto_bienes REAL DEFAULT 0.0,
+            total_facturado REAL DEFAULT 0.0,
+            itbis_facturado REAL DEFAULT 0.0,
+            itbis_retenido REAL DEFAULT 0.0,
+            itbis_costo REAL DEFAULT 0.0,
+            itbis_adelantar REAL DEFAULT 0.0,
+            tipo_retencion_isr TEXT DEFAULT '',
+            monto_retencion_isr REAL DEFAULT 0.0,
+            forma_pago TEXT DEFAULT '01',
+            tipo_anulacion TEXT DEFAULT '',
+            validado TEXT DEFAULT 'SÍ',
+            observacion TEXT DEFAULT '',
+            UNIQUE(empresa_rnc, formato, ncf)
+        )
+    """)
+    cur.execute("SELECT COUNT(*) FROM empresas WHERE rnc = '133091216'")
+    if cur.fetchone()[0] == 0:
+        cur.execute(
+            "INSERT INTO empresas (rnc, razon_social, usuario, clave, fecha_registro) VALUES (?, ?, ?, ?, ?)",
+            ("133091216", "JA INVESTMENT ANTIG RD SRL", "admin", "1234", datetime.now().strftime("%Y-%m-%d"))
+        )
+    conn.commit()
+    conn.close()
+
+def autenticar_usuario(usuario, clave):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT rnc, razon_social, usuario FROM empresas WHERE usuario = ? AND clave = ?",
+        (usuario.strip(), clave.strip())
+    )
+    row = cur.fetchone()
+    conn.close()
+    return row
+
+def registrar_empresa(rnc, razon_social, usuario, clave):
+    rnc_clean = re.sub(r"\D", "", rnc)
+    if len(rnc_clean) not in (9, 11):
+        return False, "El RNC debe tener 9 dígitos o la Cédula 11 dígitos."
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT INTO empresas (rnc, razon_social, usuario, clave, fecha_registro) VALUES (?, ?, ?, ?, ?)",
+            (rnc_clean, razon_social.strip().upper(), usuario.strip(), clave.strip(), datetime.now().strftime("%Y-%m-%d"))
+        )
+        conn.commit()
+        return True, "Empresa registrada correctamente."
+    except sqlite3.IntegrityError:
+        return False, "Este RNC ya se encuentra registrado en el sistema."
+    finally:
+        conn.close()
+
+def guardar_operacion(op: dict):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            INSERT OR REPLACE INTO operaciones (
+                empresa_rnc, formato, periodo, rnc_contraparte, nombre_contraparte,
+                tipo_id, tipo_bienes_servicios, ncf, ncf_modificado, fecha_comprobante,
+                fecha_pago, monto_servicios, monto_bienes, total_facturado, itbis_facturado,
+                itbis_retenido, itbis_costo, itbis_adelantar, tipo_retencion_isr,
+                monto_retencion_isr, forma_pago, tipo_anulacion, validado, observacion
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            op["empresa_rnc"], op["formato"], op["periodo"], op.get("rnc_contraparte", ""),
+            op.get("nombre_contraparte", ""), op.get("tipo_id", "1"), op.get("tipo_bienes_servicios", "02"),
+            op["ncf"], op.get("ncf_modificado", ""), op.get("fecha_comprobante", ""),
+            op.get("fecha_pago", ""), float(op.get("monto_servicios", 0)), float(op.get("monto_bienes", 0)),
+            float(op.get("total_facturado", 0)), float(op.get("itbis_facturado", 0)),
+            float(op.get("itbis_retenido", 0)), float(op.get("itbis_costo", 0)),
+            float(op.get("itbis_adelantar", 0)), op.get("tipo_retencion_isr", ""),
+            float(op.get("monto_retencion_isr", 0)), op.get("forma_pago", "01"),
+            op.get("tipo_anulacion", ""), op.get("validado", "SÍ"), op.get("observacion", "")
+        ))
+        conn.commit()
+        return True
+    except Exception as e:
+        st.error(f"Error guardando registro: {e}")
+        return False
+    finally:
+        conn.close()
+
+def obtener_operaciones(empresa_rnc, formato=None, periodo=None):
+    conn = get_conn()
+    query = "SELECT * FROM operaciones WHERE empresa_rnc = ?"
+    params = [empresa_rnc]
+    if formato:
+        query += " AND formato = ?"
+        params.append(formato)
+    if periodo and periodo != "TODOS":
+        query += " AND periodo = ?"
+        params.append(periodo)
+    query += " ORDER BY fecha_comprobante DESC, id DESC"
+    df = pd.read_sql_query(query, conn, params=params)
+    conn.close()
+    return df
+
+def eliminar_operacion(op_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM operaciones WHERE id = ?", (int(op_id),))
+    conn.commit()
+    conn.close()
+
+# ==============================================================================
+# 2. MOTOR IA LOCAL GRATUITO (SIN API KEY) Y VALIDADORES DGII
+# ==============================================================================
+class ClasificadorFiscalIA:
+    def __init__(self):
+        datos_entrenamiento = [
+            ("SUELDOS SALARIOS NOMINA EMPLEADOS TSS", "01"),
+            ("FERRETERIA MATERIALES ELECTRICOS CEMENTO TUBO PINTURA", "02"),
+            ("GASOLINA PREMIUM DIESEL COMBUSTIBLE ESTACION TOTAL ABENSA", "02"),
+            ("ALINEACION BALANCEO REPUESTOS FILTRO ACEITE TALLER MECANICA", "02"),
+            ("SUPERMERCADO SIRENA PRICESMART JUMBO PAPELERIA LIMPIEZA", "02"),
+            ("MENSAJERIA COURIER TRANSPORTE ENVIO DOCPAK", "02"),
+            ("ALQUILER LOCAL ARRENDAMIENTO OFICINA NAVE", "03"),
+            ("REPARACION COMPUTADORA MANTENIMIENTO AIRE ACONDICIONADO", "04"),
+            ("RESTAURANTE COMIDA CATERING HOTEL REPRESENTACION", "05"),
+            ("SEGURO VEHICULO POLIZA SALUD RIESGOS", "06"),
+            ("COMISION BANCARIA INTERESES PRESTAMO BANRESERVAS BHD", "07"),
+            ("HONORARIOS LEGALES CONTABILIDAD AUDITORIA CONSULTORIA", "02"),
+            ("TELEFONO INTERNET CLARO ALTICE ELECTRICIDAD EDEESTE", "02"),
+        ]
+        textos = [x[0] for x in datos_entrenamiento]
+        etiquetas = [x[1] for x in datos_entrenamiento]
+        self.vectorizer = TfidfVectorizer()
+        X = self.vectorizer.fit_transform(textos)
+        self.clf = MultinomialNB()
+        self.clf.fit(X, etiquetas)
+
+    def predecir_codigo_606(self, texto):
+        if not texto or not str(texto).strip():
+            return "02"
+        X_test = self.vectorizer.transform([str(texto).upper()])
+        return self.clf.predict(X_test)[0]
+
+IA_FISCAL = ClasificadorFiscalIA()
+
+def validar_registro_dgii(op: dict) -> dict:
+    errores = []
+    formato = op.get("formato", "606")
+    rnc_c = re.sub(r"\D", "", str(op.get("rnc_contraparte", "")))
+    ncf = str(op.get("ncf", "")).strip().upper()
+    nombre = str(op.get("nombre_contraparte", "")).upper()
+
+    tipo_id = "1" if len(rnc_c) == 9 else ("2" if len(rnc_c) == 11 else "3")
+    if formato == "606" and len(rnc_c) not in (9, 11):
+        errores.append("RNC/Cédula del proveedor inválido (debe tener 9 u 11 dígitos).")
+
+    if any(k in nombre for k in ["HOJA 2", "HOJA 3", "COPIA"]):
+        errores.append("Documento anexo o copia duplicada excluida.")
+
+    if formato == "606":
+        if re.match(r"^(E31|E33|E34)\d{10}$", ncf) or re.match(r"^(B01|B03|B04|B11|B13|B14|B15)\d{8}$", ncf):
+            pass
+        elif re.match(r"^(E32|B02)\d+$", ncf):
+            errores.append("Factura de Consumo (B02/E32) - No otorga crédito fiscal en 606.")
+        else:
+            errores.append("Estructura de NCF no válida para crédito fiscal.")
+    elif formato == "607":
+        if not (re.match(r"^E\d{12}$", ncf) or re.match(r"^B\d{10}$", ncf)):
+            errores.append("Estructura de NCF de venta inválida.")
+    elif formato == "608":
+        if not (re.match(r"^E\d{12}$", ncf) or re.match(r"^B\d{10}$", ncf)):
+            errores.append("NCF anulado con formato incorrecto.")
+
+    m_serv = float(op.get("monto_servicios", 0.0))
+    m_bien = float(op.get("monto_bienes", 0.0))
+    total = round(m_serv + m_bien, 2)
+    itbis = float(op.get("itbis_facturado", 0.0))
+

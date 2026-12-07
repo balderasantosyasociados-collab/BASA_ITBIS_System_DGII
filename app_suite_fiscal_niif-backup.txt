@@ -1,0 +1,479 @@
+# ==============================================================================
+# MÓDULO 5: INTERFAZ WEB PRINCIPAL - SUITE INTEGRAL FISCAL DGII & FINANCIERA NIC/NIIF
+# Multiempresa | Formatos 606, 607, 608 | IA Local Sin API Key | OCR Universal | NIIF
+# ==============================================================================
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+from datetime import datetime
+
+from database_manager import (
+    init_db, registrar_empresa, autenticar_usuario, listar_empresas,
+    guardar_operacion, obtener_operaciones, eliminar_operacion, importar_txt_historico_dgii
+)
+from motores_fiscales_ia import (
+    IA_LOCAL, validar_registro_dgii, generar_txt_oficial_dgii, generar_word_incidencias
+)
+from ingesta_universal import procesar_archivo_universal
+from estados_financieros_niif import construir_estados_financieros_niif, exportar_estados_niif_word
+
+st.set_page_config(
+    page_title="Suite Fiscal DGII & NIIF Multiempresa (IA Local)",
+    page_icon="🇩🇴",
+    layout="wide"
+)
+
+init_db()
+
+# Precarga de datos iniciales en la empresa demo (ID 1) si está vacía
+def precargar_datos_demo(empresa_id: int, rnc_emp: str):
+    df_check = obtener_operaciones(empresa_id)
+    if df_check.empty:
+        datos_base = [
+            {"formato": "606", "rnc_contraparte": "101801675", "nombre_contraparte": "PRICESMART SAN ISIDRO", "ncf": "E310007758856", "fecha_comprobante": "20261010", "monto_bienes": 67605.93, "itbis_facturado": 12169.07, "tipo_bienes_servicios": "09"},
+            {"formato": "606", "rnc_contraparte": "131108318", "nombre_contraparte": "KIKO HIJET AUTO PARTS", "ncf": "E310000001461", "fecha_comprobante": "20261123", "monto_bienes": 11864.41, "itbis_facturado": 2135.59, "tipo_bienes_servicios": "02"},
+            {"formato": "606", "rnc_contraparte": "130558493", "nombre_contraparte": "SANCHEZ SURIEL IMPORT SRL", "ncf": "E310000000153", "fecha_comprobante": "20261105", "monto_servicios": 1864.41, "itbis_facturado": 335.59, "tipo_bienes_servicios": "02"},
+            {"formato": "606", "rnc_contraparte": "101796822", "nombre_contraparte": "GRUPO RAMOS SA (SIRENA)", "ncf": "E320228392201", "fecha_comprobante": "20261128", "monto_bienes": 617.80, "itbis_facturado": 111.20, "tipo_bienes_servicios": "02"},
+            {"formato": "606", "rnc_contraparte": "133114577", "nombre_contraparte": "CERVICENTRO JHON AZUA SRL", "ncf": "B0100008974", "fecha_comprobante": "20261203", "monto_bienes": 2288.14, "itbis_facturado": 411.86, "tipo_bienes_servicios": "02"},
+            {"formato": "607", "rnc_contraparte": "101019921", "nombre_contraparte": "CLIENTE CORPORATIVO DOMINICANO SRL", "ncf": "E310000000045", "fecha_comprobante": "20261115", "monto_facturado": 145000.00, "itbis_facturado": 26100.00, "tipo_ingreso": "01"},
+            {"formato": "607", "rnc_contraparte": "", "nombre_contraparte": "VENTAS CONSUMO GENERAL", "ncf": "E320000000120", "fecha_comprobante": "20261202", "monto_facturado": 48500.00, "itbis_facturado": 8730.00, "tipo_ingreso": "01"},
+            {"formato": "608", "rnc_contraparte": "ANULADO", "nombre_contraparte": "COMPROBANTE ANULADO POR ERROR IMPRESION", "ncf": "E310000000044", "fecha_comprobante": "20261114", "tipo_anulacion": "02"}
+        ]
+        for d in datos_base:
+            val = validar_registro_dgii(d, rnc_emp)
+            guardar_operacion(empresa_id, val, "precarga_demo")
+
+# Gestión de Sesión Multiempresa
+if "empresa_activa" not in st.session_state:
+    st.session_state["empresa_activa"] = None
+
+if st.session_state["empresa_activa"] is None:
+    st.title("🇩🇴 Suite Fiscal DGII & Estados Financieros NIC/NIIF (IA Local)")
+    st.markdown("Plataforma contable y tributaria multiempresa con **IA local gratuita (sin claves API)**, OCR multiformato, validación estricta DGII (606/607/608) y generación de Estados Financieros internacionales.")
+    
+    tab_login, tab_registro = st.tabs(["🔐 Iniciar Sesión (Empresa / Usuario)", "🏢 Registrar Nueva Empresa (RNC)"])
+    
+    with tab_login:
+        col1, col2 = st.columns([1, 1])
+        with col1:
+            st.subheader("Acceso al Sistema")
+            user_input = st.text_input("Usuario o RNC de la Empresa", value="admin")
+            pass_input = st.text_input("Contraseña", type="password", value="1234")
+            if st.button("Ingresar a la Plataforma", type="primary"):
+                emp = autenticar_usuario(user_input, pass_input)
+                if emp:
+                    st.session_state["empresa_activa"] = emp
+                    if emp["rnc"] == "133091216":
+                        precargar_datos_demo(emp["id"], emp["rnc"])
+                    st.rerun()
+                else:
+                    st.error("Credenciales incorrectas. Verifica tu usuario/RNC y contraseña.")
+        with col2:
+            st.info("💡 **Acceso Rápido Demo:** Usuario `admin` | Clave `1234` (Empresa: *JA INVESTMENT ANTIG RD SRL - RNC 133091216*).")
+            st.dataframe(listar_empresas()[["rnc", "razon_social", "usuario", "regimen"]], use_container_width=True)
+            
+    with tab_registro:
+        st.subheader("Alta de Nueva Empresa en el Entorno Multiempresa")
+        with st.form("form_reg_empresa"):
+            c1, c2 = st.columns(2)
+            rnc_new = c1.text_input("RNC o Cédula (9 u 11 dígitos)")
+            razon_new = c2.text_input("Razón Social / Nombre Comercial")
+            user_new = c1.text_input("Nombre de Usuario de Acceso")
+            pass_new = c2.text_input("Contraseña", type="password")
+            reg_new = st.selectbox("Régimen Tributario", ["Ordinario", "PST (Procedimiento Simplificado)", "Zona Franca / Ley Especial"])
+            if st.form_submit_button("Registrar Empresa y Crear Base Aislada"):
+                ok, msg = registrar_empresa(rnc_new, razon_new, user_new, pass_new, reg_new)
+                if ok:
+                    st.success(msg + " Ya puedes iniciar sesión en la pestaña anterior.")
+                else:
+                    st.error(msg)
+    st.stop()
+
+# ==============================================================================
+# ENTORNO AUTENTICADO DE LA EMPRESA ACTIVA
+# ==============================================================================
+emp = st.session_state["empresa_activa"]
+
+with st.sidebar:
+    st.success(f"🏢 **{emp['razon_social']}**")
+    st.caption(f"**RNC:** {emp['rnc']} | **Usuario:** {emp['usuario']}")
+    
+    df_all = obtener_operaciones(emp["id"])
+    periodos_disp = ["TODOS"] + sorted(df_all["periodo"].unique().tolist(), reverse=True) if not df_all.empty else ["TODOS"]
+    periodo_sel = st.selectbox("📅 Filtrar Período (AAAAMM)", periodos_disp)
+    
+    st.divider()
+    st.markdown("### 🧠 Motor IA Local Activo")
+    st.caption("Clasificación tributaria NLP (TF-IDF + Naive Bayes) ejecutándose 100% en local sin costo ni claves API.")
+    
+    if st.button("🚪 Cerrar Sesión / Cambiar Empresa"):
+        st.session_state["empresa_activa"] = None
+        st.rerun()
+
+df_filtrado = obtener_operaciones(emp["id"], "TODOS", periodo_sel)
+
+# Navegación Principal
+tabs = st.tabs([
+    "📊 Panel Estadístico & ITBIS",
+    "📥 Ingesta Universal, OCR e Históricos TXT",
+    "📝 Formatos 606 / 607 / 608 (Editar, Borrar y Exportar)",
+    "⚠️ Auditoría e Informe de Incidencias (Word)",
+    "⚖️ Estados Financieros Online (NIC / NIIF)"
+])
+
+# ------------------------------------------------------------------------------
+# TAB 1: PANEL ESTADÍSTICO VISUAL
+# ------------------------------------------------------------------------------
+with tabs[0]:
+    st.header(f"Panel Ejecutivo Fiscal — {emp['razon_social']}")
+    if df_filtrado.empty:
+        st.info("No hay operaciones registradas para este filtro. Utiliza la pestaña de Ingesta para cargar documentos o TXT históricos.")
+    else:
+        df_606 = df_filtrado[(df_filtrado["formato"] == "606") & (df_filtrado["validado_dgii"] == "SÍ")]
+        df_607 = df_filtrado[(df_filtrado["formato"] == "607") & (df_filtrado["validado_dgii"] == "SÍ")]
+        df_inc = df_filtrado[df_filtrado["validado_dgii"] == "NO"]
+        
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Compras Válidas (606)", f"RD$ {df_606['monto_facturado'].sum():,.2f}", f"{len(df_606)} docs")
+        k2.metric("Ventas Válidas (607)", f"RD$ {df_607['monto_facturado'].sum():,.2f}", f"{len(df_607)} docs")
+        itbis_cred = df_606["itbis_adelantar"].sum()
+        itbis_deb = df_607["itbis_facturado"].sum()
+        k3.metric("Balance ITBIS (Débito - Crédito)", f"RD$ {(itbis_deb - itbis_cred):,.2f}", f"Crédito: RD$ {itbis_cred:,.2f}")
+        k4.metric("Incidencias Detectadas", f"{len(df_inc)} docs", f"RD$ {df_inc['monto_facturado'].sum():,.2f} en riesgo", delta_color="inverse")
+        
+        c_g1, c_g2 = st.columns(2)
+        with c_g1:
+            if not df_606.empty:
+                top_prov = df_606.groupby("nombre_contraparte")["monto_facturado"].sum().reset_index().sort_values(by="monto_facturado", ascending=False).head(10)
+                fig1 = px.bar(top_prov, x="monto_facturado", y="nombre_contraparte", orientation="h", title="Top Proveedores por Volumen de Compra (606)", labels={"monto_facturado": "Monto Neto (RD$)", "nombre_contraparte": "Proveedor"})
+                st.plotly_chart(fig1, use_container_width=True)
+        with c_g2:
+            if not df_606.empty:
+                por_tipo = df_606.groupby("tipo_bienes_servicios")["monto_facturado"].sum().reset_index()
+                fig2 = px.pie(por_tipo, values="monto_facturado", names="tipo_bienes_servicios", title="Distribución de Gastos por Código DGII (01-11)")
+                st.plotly_chart(fig2, use_container_width=True)
+                
+        # Evolución mensual de ITBIS
+        evol = df_filtrado[df_filtrado["validado_dgii"] == "SÍ"].groupby(["periodo", "formato"])["itbis_facturado"].sum().reset_index()
+        if not evol.empty:
+            fig3 = px.bar(evol, x="periodo", y="itbis_facturado", color="formato", barmode="group", title="Evolución Mensual de ITBIS: Compras (606) vs Ventas (607)", labels={"itbis_facturado": "ITBIS (RD$)", "periodo": "Período"})
+            st.plotly_chart(fig3, use_container_width=True)
+
+# ------------------------------------------------------------------------------
+# TAB 2: INGESTA UNIVERSAL, OCR, TXT HISTÓRICOS Y REGISTRO CON IA LOCAL
+# ------------------------------------------------------------------------------
+with tabs[1]:
+    st.header("Ingesta Universal de Documentos, OCR e Históricos TXT")
+    col_u1, col_u2 = st.columns(2)
+    
+    with col_u1:
+        st.subheader("1. Carga Multiformato (PDF, Imágenes OCR, Excel, Word, CSV)")
+        archivos = st.file_uploader(
+            "Arrastra facturas en PDF, JPG, PNG, XLSX, DOCX o CSV",
+            type=["pdf", "png", "jpg", "jpeg", "webp", "xlsx", "xls", "csv", "docx"],
+            accept_multiple_files=True
+        )
+        if archivos and st.button("Procesar y Auditar Archivos con IA Local", type="primary"):
+            total_ok = 0
+            for arch in archivos:
+                regs = procesar_archivo_universal(arch, emp["rnc"])
+                for r in regs:
+                    r_val = validar_registro_dgii(r, emp["rnc"])
+                    if guardar_operacion(emp["id"], r_val, emp["usuario"]):
+                        total_ok += 1
+            st.success(f"Procesamiento completado: {total_ok} comprobantes extraídos, clasificados por IA y guardados en el histórico.")
+            st.rerun()
+            
+    with col_u2:
+        st.subheader("2. Importar Archivos TXT Históricos de Meses Anteriores (DGII)")
+        txt_file = st.file_uploader("Sube un archivo .txt oficial de la DGII (606, 607 o 608)", type=["txt"])
+        if txt_file and st.button("Importar Histórico TXT a la Empresa"):
+            contenido = txt_file.read().decode("utf-8", errors="ignore")
+            cant, msg = importar_txt_historico_dgii(emp["id"], contenido, lambda x: validar_registro_dgii(x, emp["rnc"]))
+            st.success(msg)
+            st.rerun()
+            
+    st.divider()
+    st.subheader("3. Registro Rápido Asistido por IA Local (Sin Clave API)")
+    with st.form("form_manual_ia"):
+        fc1, fc2, fc3, fc4 = st.columns(4)
+        f_fmt = fc1.selectbox("Formato DGII", ["606", "607", "608"])
+        f_rnc = fc2.text_input("RNC / Cédula Contraparte")
+        f_nom = fc3.text_input("Nombre / Razón Social")
+        f_ncf = fc4.text_input("NCF / e-NCF")
+        
+        fc5, fc6, fc7, fc8 = st.columns(4)
+        f_fecha = fc5.text_input("Fecha (AAAAMMDD)", value=datetime.now().strftime("%Y%m%d"))
+        f_serv = fc6.number_input("Monto Servicios (RD$)", min_value=0.0, step=100.0)
+        f_bien = fc7.number_input("Monto Bienes / Total (RD$)", min_value=0.0, step=100.0)
+        f_itbis = fc8.number_input("ITBIS Facturado (RD$)", min_value=0.0, step=10.0)
+        
+        f_desc = st.text_input("Descripción del gasto/ingreso (La IA clasificará automáticamente el código 606 y la cuenta NIIF)")
+        if st.form_submit_button("Clasificar con IA, Validar y Guardar"):
+            cat_ia, cta_ia = IA_LOCAL.clasificar_texto(f"{f_nom} {f_desc}")
+            nuevo = {
+                "formato": f_fmt, "rnc_contraparte": f_rnc, "nombre_contraparte": f_nom,
+                "ncf": f_ncf, "fecha_comprobante": f_fecha, "monto_servicios": f_serv,
+                "monto_bienes": f_bien, "itbis_facturado": f_itbis,
+                "tipo_bienes_servicios": cat_ia, "detalle": f_desc, "origen_carga": "Manual + IA Local"
+            }
+            auditado = validar_registro_dgii(nuevo, emp["rnc"])
+            guardar_operacion(emp["id"], auditado, emp["usuario"])
+            st.info(f"🧠 **IA Local asignó:** Categoría 606 `{cat_ia}` | Cuenta NIIF `{cta_ia}` | Estado: `{auditado['validado_dgii']}`")
+            st.rerun()
+
+# ------------------------------------------------------------------------------
+# TAB 3: EDITOR EN PANTALLA (MODIFICAR, BORRAR, GUARDAR) Y DESCARGA TXT OFV
+# ------------------------------------------------------------------------------
+with tabs[2]:
+    st.header("Gestión Interactiva de Registros (Editar, Eliminar y Exportar TXT)")
+    fmt_tab = st.radio("Selecciona el Formato a Gestionar:", ["606", "607", "608"], horizontal=True)
+    df_fmt = obtener_operaciones(emp["id"], fmt_tab, periodo_sel)
+    
+    if df_fmt.empty:
+        st.warning(f"No existen registros en el Formato {fmt_tab} para el período seleccionado.")
+    else:
+        st.caption("Puedes editar directamente cualquier celda de la tabla y presionar **Guardar Cambios** para re-validar con la normativa DGII.")
+        cols_edit = [
+            "id", "periodo", "rnc_contraparte", "nombre_contraparte", "tipo_bienes_servicios",
+            "tipo_ingreso", "tipo_anulacion", "ncf", "fecha_comprobante", "monto_servicios",
+            "monto_bienes", "monto_facturado", "itbis_facturado", "itbis_retenido", "forma_pago", "validado_dgii", "justificacion_tecnica"
+        ]
+        edited_df = st.data_editor(
+            df_fmt[cols_edit],
+            use_container_width=True,
+            num_rows="fixed",
+            disabled=["id", "validado_dgii", "justificacion_tecnica"],
+            key=f"editor_{fmt_tab}"
+        )
+        
+        c_btn1, c_btn2, c_btn3 = st.columns([1, 1, 2])
+        with c_btn1:
+            if st.button("💾 Guardar Cambios y Re-validar", type="primary"):
+                for _, row in edited_df.iterrows():
+                    reg_dict = row.to_dict()
+                    reg_dict["formato"] = fmt_tab
+                    reg_reval = validar_registro_dgii(reg_dict, emp["rnc"])
+                    guardar_operacion(emp["id"], reg_reval, emp["usuario"])
+                st.success("Cambios guardados y re-validados 100/100.")
+                st.rerun()
+        if not (re.match(r"^E\d{12}$", ncf) or re.match(r"^B\d{10}$", ncf)):
+            errores.append("Estructura de NCF inválida.")
+
+    m_serv = float(op.get("monto_servicios", 0.0) or 0.0)
+    m_bien = float(op.get("monto_bienes", 0.0) or 0.0)
+    if m_serv == 0.0 and m_bien == 0.0 and float(op.get("total_facturado", 0.0) or 0.0) > 0:
+        m_bien = float(op.get("total_facturado", 0.0))
+
+    total = round(m_serv + m_bien, 2)
+    itbis = float(op.get("itbis_facturado", 0.0) or 0.0)
+
+    if total <= 0 and formato != "608":
+        errores.append("El monto facturado debe ser mayor a cero.")
+
+    validado = "SÍ" if len(errores) == 0 else "NO"
+    itbis_ret = float(op.get("itbis_retenido", 0.0) or 0.0)
+    if formato == "606" and validado == "SÍ" and m_serv > 0 and itbis > 0 and itbis_ret == 0:
+        if tipo_id == "2" or "SEGURIDAD" in nombre:
+            itbis_ret = itbis
+        elif any(k in nombre for k in ["CONSULTOR", "HONORARIO", "LEGAL", "AUDITOR", "SERVICIO"]):
+            itbis_ret = round(itbis * 0.30, 2)
+
+    fecha_comp = re.sub(r"\D", "", str(op.get("fecha_comprobante", "")))
+    if len(fecha_comp) != 8:
+        fecha_comp = datetime.now().strftime("%Y%m%d")
+
+    cat_ia, _ = IA_LOCAL.clasificar_texto(nombre)
+
+    return {
+        "empresa_rnc": empresa_rnc,
+        "formato": formato,
+        "periodo": fecha_comp[:6],
+        "rnc_contraparte": rnc_c,
+        "nombre_contraparte": nombre or "CONTRAPARTE SIN NOMBRE",
+        "tipo_id": tipo_id,
+        "tipo_bienes_servicios": op.get("tipo_bienes_servicios") or cat_ia,
+        "ncf": ncf,
+        "ncf_modificado": str(op.get("ncf_modificado", "")).strip().upper(),
+        "fecha_comprobante": fecha_comp,
+        "fecha_pago": re.sub(r"\D", "", str(op.get("fecha_pago", ""))) or fecha_comp,
+        "monto_servicios": m_serv,
+        "monto_bienes": m_bien,
+        "total_facturado": total,
+        "itbis_facturado": itbis,
+        "itbis_retenido": itbis_ret,
+        "itbis_costo": 0.0 if validado == "SÍ" else itbis,
+        "itbis_adelantar": itbis if validado == "SÍ" else 0.0,
+        "tipo_retencion_isr": str(op.get("tipo_retencion_isr", "")),
+        "monto_retencion_isr": float(op.get("monto_retencion_isr", 0.0) or 0.0),
+        "forma_pago": str(op.get("forma_pago", "01")).zfill(2),
+        "tipo_anulacion": str(op.get("tipo_anulacion", "")),
+        "validado": validado,
+        "observacion": "Validado 100/100 DGII." if validado == "SÍ" else " | ".join(errores)
+    }
+
+
+def extraer_datos_texto(nombre_archivo: str, texto: str, rnc_empresa: str) -> dict:
+    texto_up = texto.upper()
+    lineas = [l.strip() for l in texto.splitlines() if l.strip()]
+
+    rncs = re.findall(r"\b(\d{9}|\d{11})\b", texto_up)
+    rnc_prov = next((r for r in rncs if r != rnc_empresa), "")
+
+    nombre_prov = ""
+    for l in lineas[:6]:
+        if any(k in l.upper() for k in [
+            "SRL", "S.R.L", "SA", "S.A", "EIRL", "ESTACION", "FERRE",
+            "IMPORT", "SUPER", "SIRENA", "PRICESMART", "ABENSA", "BLOQUES", "CERVICENTRO"
+        ]):
+            nombre_prov = l.upper()
+            break
+    if not nombre_prov and lineas:
+        nombre_prov = lineas[0].upper()[:45]
+
+    m_ncf = re.search(r"\b(E3[1234]\d{10}|B0[1234]\d{8}|B1[1345]\d{8})\b", texto_up)
+    ncf = m_ncf.group(1) if m_ncf else ""
+
+    fecha_fmt = datetime.now().strftime("%Y%m%d")
+    m_fec1 = re.search(r"\b(\d{2})[/\-](\d{2})[/\-](20\d{2})\b", texto_up)
+    m_fec2 = re.search(r"\b(20\d{2})[/\-](\d{2})[/\-](\d{2})\b", texto_up)
+    if m_fec1:
+        fecha_fmt = f"{m_fec1.group(3)}{m_fec1.group(2)}{m_fec1.group(1)}"
+    elif m_fec2:
+        fecha_fmt = f"{m_fec2.group(1)}{m_fec2.group(2)}{m_fec2.group(3)}"
+
+    itbis_val = 0.0
+    m_itb = re.search(r"(?:ITBIS|I\.T\.B\.I\.S\.)[^\d\n]*(\d[\d,]*\.\d{2})", texto_up)
+    if m_itb:
+        itbis_val = float(m_itb.group(1).replace(",", ""))
+
+    montos = [float(x.replace(",", "")) for x in re.findall(r"\b(\d[\d,]*\.\d{2})\b", texto_up)]
+    total_bruto = max(montos) if montos else 0.0
+    subtotal_neto = round(total_bruto - itbis_val, 2) if total_bruto >= itbis_val else total_bruto
+
+    es_servicio = any(k in texto_up for k in [
+        "ALINEACION", "BALANCEO", "HONORARIO", "SERVICIO", "MENSAJERIA", "REPARACION", "MANTENIMIENTO"
+    ])
+    m_serv = subtotal_neto if es_servicio else 0.0
+    m_bien = 0.0 if es_servicio else subtotal_neto
+
+    forma_pago = "03" if any(k in texto_up for k in ["TARJETA", "VISA", "MASTERCARD"]) else (
+        "02" if any(k in texto_up for k in ["CHEQUE", "TRANSFERENCIA"]) else "01"
+    )
+
+    return {
+        "formato": "606",
+        "rnc_contraparte": rnc_prov,
+        "nombre_contraparte": nombre_prov or f"DOC {nombre_archivo[:25]}",
+        "ncf": ncf,
+        "fecha_comprobante": fecha_fmt,
+        "fecha_pago": fecha_fmt,
+        "monto_bienes": m_bien,
+        "monto_servicios": m_serv,
+        "itbis_facturado": itbis_val,
+        "forma_pago": forma_pago
+    }
+
+
+def procesar_archivo_universal(arch, rnc_empresa: str) -> list:
+    ext = arch.name.split(".")[-1].lower()
+    registros = []
+    if ext == "pdf" and HAS_PYMUPDF:
+        doc_pdf = fitz.open(stream=arch.read(), filetype="pdf")
+        for idx_p, page in enumerate(doc_pdf, start=1):
+            txt_p = page.get_text()
+            if not txt_p.strip() and HAS_OCR:
+                pix = page.get_pixmap(dpi=200)
+                img = Image.open(io.BytesIO(pix.tobytes("png")))
+                txt_p = pytesseract.image_to_string(img)
+            if txt_p.strip():
+                reg = extraer_datos_texto(f"{arch.name}_P{idx_p}", txt_p, rnc_empresa)
+                if reg["ncf"]:
+                    registros.append(reg)
+    elif ext in ("jpg", "jpeg", "png", "webp") and HAS_OCR:
+        img = Image.open(arch)
+        txt_img = pytesseract.image_to_string(img)
+        reg = extraer_datos_texto(arch.name, txt_img, rnc_empresa)
+        if reg["ncf"]:
+            registros.append(reg)
+    elif ext in ("xlsx", "xls", "csv"):
+        df_i = pd.read_csv(arch) if ext == "csv" else pd.read_excel(arch)
+        for _, r in df_i.iterrows():
+            rnc_v = str(r.get("RNC", r.get("rnc_contraparte", "")))
+            ncf_v = str(r.get("NCF", r.get("ncf", "")))
+            if rnc_v and ncf_v and ncf_v != "nan":
+                fec_v = str(r.get("Fecha", r.get("fecha_comprobante", datetime.now().strftime("%Y%m%d")))).replace("-", "")[:8]
+                registros.append({
+                    "formato": str(r.get("Formato", "606")),
+                    "rnc_contraparte": rnc_v,
+                    "nombre_contraparte": str(r.get("Proveedor", r.get("nombre_contraparte", "PROVEEDOR"))),
+                    "ncf": ncf_v,
+                    "fecha_comprobante": fec_v,
+                    "fecha_pago": fec_v,
+                    "monto_bienes": float(r.get("Bienes", r.get("monto_bienes", 0)) or 0),
+                    "monto_servicios": float(r.get("Servicios", r.get("monto_servicios", 0)) or 0),
+                    "itbis_facturado": float(r.get("ITBIS", r.get("itbis_facturado", 0)) or 0),
+                })
+    elif ext == "docx":
+        doc_w = Document(arch)
+        full_txt = "\n".join([p.text for p in doc_w.paragraphs])
+        reg = extraer_datos_texto(arch.name, full_txt, rnc_empresa)
+        if reg["ncf"]:
+            registros.append(reg)
+    return registros
+
+
+def importar_txt_historico_dgii(empresa_rnc: str, contenido: str):
+    lines = contenido.splitlines()
+    if not lines or "|" not in lines[0]:
+        return 0, "Formato TXT no válido."
+    hdr = lines[0].split("|")
+    fmt_t = hdr[0] if hdr[0] in ("606", "607", "608") else "606"
+    per_t = hdr[2] if len(hdr) > 2 else datetime.now().strftime("%Y%m")
+    count = 0
+    for l in lines[1:]:
+        cols = l.split("|")
+        if fmt_t == "606" and len(cols) >= 11:
+            op_t = validar_registro_dgii({
+                "formato": "606",
+                "rnc_contraparte": cols[0],
+                "nombre_contraparte": f"IMPORTADO TXT {cols[0]}",
+                "tipo_bienes_servicios": cols[2],
+                "ncf": cols[3],
+                "ncf_modificado": cols[4],
+                "fecha_comprobante": cols[5],
+                "fecha_pago": cols[6],
+                "monto_servicios": float(cols[7] or 0),
+                "monto_bienes": float(cols[8] or 0),
+                "itbis_facturado": float(cols[10] or 0),
+                "forma_pago": cols[22] if len(cols) > 22 else "01"
+            }, empresa_rnc)
+            if guardar_operacion(empresa_rnc, op_t):
+                count += 1
+        elif fmt_t == "607" and len(cols) >= 9:
+            op_t = validar_registro_dgii({
+                "formato": "607",
+                "rnc_contraparte": cols[0],
+                "nombre_contraparte": f"CLIENTE TXT {cols[0]}",
+                "ncf": cols[2],
+                "fecha_comprobante": cols[5],
+                "total_facturado": float(cols[7] or 0),
+                "itbis_facturado": float(cols[8] or 0),
+            }, empresa_rnc)
+            if guardar_operacion(empresa_rnc, op_t):
+                count += 1
+    return count, f"Se importaron {count} registros históricos del período {per_t} (Formato {fmt_t})."
+
+
+def generar_txt_oficial_dgii(df_fmt: pd.DataFrame, empresa_rnc: str, periodo: str, formato: str) -> str:
+    df_val = df_fmt[df_fmt["validado"] == "SÍ"]
+    per_out = periodo if periodo != "TODOS" else datetime.now().strftime("%Y%m")
+    lineas = [f"{formato}|{empresa_rnc}|{per_out}|{len(df_val)}"]
+    for _, r in df_val.iterrows():
+        if formato == "606":
+            fila = [
+                r["rnc_contraparte"], r["tipo_id"], r["tipo_bienes_servicios"], r["ncf"],
+                r["ncf_modificado"], r["fecha_comprobante"], r["fecha_pago"],
+                f"{r['monto_servicios']:.2f}", f"{r['monto_bienes']:.2f}", f"{r['total_facturado']:.2f}",
+                f"{r['itbis_facturado']:.2f}", f"{r['itbis_retenido']:.2f}", "0.00",
+
