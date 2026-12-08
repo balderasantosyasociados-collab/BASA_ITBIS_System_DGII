@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: SITA_BLOCKCHAIN_BSA
+    name: BASA_ITBIS_System_DGII
     env: python
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
