@@ -1,9 +1,15 @@
 services:
   - type: web
-    name: basa-itbis-system-dgii
-    runtime: python
-    buildCommand: pip install -r requirements.txt
-    startCommand: streamlit run basa_produccion_100.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    name: SITA_BLOCKCHAIN_BSA
+    env: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn backend:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.11.9
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
